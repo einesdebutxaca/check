@@ -165,8 +165,7 @@ function playChecks(files, rules, problems) {
 			continue;
 		}
 		const accepted = new Map();
-		const hashOf = new Map();
-		let head;
+		const named = new Set();
 		for (const [index, step] of steps.entries()) {
 			const author = step.author ?? 'someone';
 			const where = `${CHECKS_FILE}, ${topicType} step ${index + 1} (${step.type} by ${author})`;
@@ -175,20 +174,23 @@ function playChecks(files, rules, problems) {
 				problems.push(`${where}: topic type ${topicType} has no operation type ${step.type} with working rules`);
 				continue;
 			}
-			const unknown = (step.refs ?? []).filter(name => !hashOf.has(name));
-			if (unknown.length > 0) {
-				problems.push(`${where}: refs point at ${unknown.join(', ')}, which is no earlier accepted step`);
+			if (step.refs !== undefined) {
+				problems.push(`${where}: steps no longer take refs: put the name of the step it is about in the payload`);
 				continue;
 			}
-			const hash = `step-${index + 1}`;
-			const refs = (step.refs ?? []).map(name => hashOf.get(name));
+			if (step.name !== undefined && named.has(step.name)) {
+				problems.push(`${where}: another step is already called ${step.name}`);
+				continue;
+			}
+			if (step.name !== undefined) named.add(step.name);
+			// A step's name is its hash, so later payloads refer to it by name.
+			const hash = step.name ?? `step-${index + 1}`;
 			const op = {
 				hash,
 				author,
 				timestamp: (index + 1) * 1000,
 				type: step.type,
 				payload: step.payload,
-				deps: [...new Set(head ? [...refs, head] : refs)],
 			};
 			const refusal = refusalOf(opRules, op, accepted);
 			const expectRefused = step.refused === true;
@@ -196,8 +198,6 @@ function playChecks(files, rules, problems) {
 			if (!refusal && expectRefused) problems.push(`${where} should be refused, but the rules accept it`);
 			if (refusal) continue;
 			accepted.set(hash, op);
-			if (step.name !== undefined) hashOf.set(step.name, hash);
-			head = hash;
 		}
 	}
 }

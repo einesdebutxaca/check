@@ -8,15 +8,16 @@ function. If a `schema.json` has `examples`, each must match the schema.
 To test the rules themselves, a tool can carry a `checks.json` at its root (the app ignores it):
 for each topic type, operations written one after the other, each depending on all those accepted
 before it. Each must be accepted, or refused if the step says `"refused": true`. A step may name
-itself (`name`) so later ones can point at it (`refs`), and say who wrote it (`author`).
+itself (`name`), which is also its hash, so later ones can refer to it by that name in their payload;
+and it may say who wrote it (`author`).
 
 ```json
 {
   "polls": [
     { "name": "poll", "author": "marta", "type": "create-poll", "payload": { "question": "Sopar?", "options": ["Dijous", "Divendres"] } },
-    { "author": "joan", "type": "vote", "payload": { "option": 1 }, "refs": ["poll"] },
-    { "author": "joan", "type": "close-poll", "payload": {}, "refs": ["poll"], "refused": true },
-    { "author": "marta", "type": "close-poll", "payload": {}, "refs": ["poll"] }
+    { "author": "joan", "type": "vote", "payload": { "poll": "poll", "option": 1 } },
+    { "author": "joan", "type": "close-poll", "payload": { "poll": "poll" }, "refused": true },
+    { "author": "marta", "type": "close-poll", "payload": { "poll": "poll" } }
   ]
 }
 ```
