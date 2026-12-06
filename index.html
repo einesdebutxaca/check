@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<title>Check an eina de butxaca</title>
+		<link rel="stylesheet" href="style.css" />
+	</head>
+	<body>
+		<main>
+			<h1>Check an eina de butxaca</h1>
+			<p>
+				Pick the zip you are about to publish. It is checked the way the app
+				checks a tool before installing it, right here in the browser: nothing
+				is uploaded.
+			</p>
+			<label class="drop" id="drop">
+				<input type="file" id="zip" accept=".zip,application/zip" />
+				<span>Choose or drop a zip</span>
+			</label>
+			<p class="hint">
+				Or open this page with <code>?url=</code> and the zip's address, if
+				whoever serves it allows it (for a local server, turn CORS on).
+			</p>
+			<!-- data-status is "checking", "valid" or "invalid", for whoever reads
+			     this page without looking at it. -->
+			<section id="result" data-status="waiting" hidden>
+				<h2 id="verdict"></h2>
+				<ul id="problems"></ul>
+				<ul id="notes"></ul>
+			</section>
+		</main>
+		<script type="module" src="check.js"></script>
+	</body>
+</html>
