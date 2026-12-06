@@ -7,9 +7,11 @@ import { Validator } from './vendor/json-schema/index.js';
 const MAX_ZIP_BYTES = 16 * 1024 * 1024;
 const GROUP_OP_TYPES = ['create-group', 'add-member', 'remove-member', 'promote', 'demote'];
 const USABLE_NAME = /^[a-z0-9-]+$/;
+const CHECKS_FILE = 'checks.json';
 
-/** Checks a tool's zip: `problems` stop the app from installing it, `notes`
- * are worth fixing but do not. */
+/** Checks a tool's zip: `problems` are what the app would refuse, or a
+ * checks.json step that went another way; `notes` are worth fixing but stop
+ * nothing. */
 export async function checkZip(bytes) {
 	const problems = [];
 	const notes = [];
@@ -59,6 +61,7 @@ export async function checkZip(bytes) {
 		}
 	}
 
+	const rules = new Map();
 	for (const [topicType, topic] of topicTypes(files, problems)) {
 		const config = topic.config ? json(files, topic.config, problems) : undefined;
 		if (!topic.config) {
@@ -78,11 +81,13 @@ export async function checkZip(bytes) {
 			} else if (!op.schema || !op.validate) {
 				problems.push(`operation type ${opType} of topic type ${topicType} needs both a schema and a validate file`);
 			} else {
-				await checkRules(files, folder, problems, notes);
+				const opRules = await checkRules(files, folder, problems);
+				if (opRules) rules.set(`${topicType}/${opType}`, opRules);
 			}
 			if (op.notify) await loadFunction(files, op.notify, 'notify', problems);
 		}
 	}
+	if (files.has(CHECKS_FILE)) playChecks(files, rules, problems);
 	return { problems, notes };
 }
 
@@ -117,34 +122,105 @@ function usableName(name, problems) {
 	return false;
 }
 
-async function checkRules(files, folder, problems, notes) {
+/** The schema and validate function of an operation type, or nothing if
+ * either is broken. */
+async function checkRules(files, folder, problems) {
 	const schema = json(files, `${folder}/schema.json`, problems);
-	if (schema === undefined) return;
+	if (schema === undefined) return undefined;
 	let validator;
 	try {
 		validator = new Validator(schema, '2020-12', false);
 		validator.validate({});
 	} catch (error) {
 		problems.push(`${folder}/schema.json: ${error.message}`);
-		return;
+		return undefined;
 	}
-	const validate = await loadFunction(files, `${folder}/validate.js`, 'validate', problems);
-	if (!validate || !Array.isArray(schema.examples)) return;
-	// Examples are what the tool writes; each must pass its own rules.
-	for (const [index, payload] of schema.examples.entries()) {
-		const name = `${folder}/schema.json's example ${index + 1}`;
+	for (const [index, payload] of (Array.isArray(schema.examples) ? schema.examples : []).entries()) {
 		const checked = validator.validate(payload);
 		if (!checked.valid) {
-			problems.push(`${name} does not match the schema: ${checked.errors.map(e => e.error).join('; ')}`);
+			problems.push(`${folder}/schema.json's example ${index + 1} does not match the schema: ${reasons(checked)}`);
+		}
+	}
+	const validate = await loadFunction(files, `${folder}/validate.js`, 'validate', problems);
+	return validate && { validator, validate };
+}
+
+function reasons(checked) {
+	return checked.errors.map(error => error.error).join('; ');
+}
+
+/** Plays checks.json: for each topic type, operations written one after the
+ * other, each depending on everything accepted before it, as the app would
+ * see them. Each must be accepted, or refused if it says so. */
+function playChecks(files, rules, problems) {
+	const checks = json(files, CHECKS_FILE, problems);
+	if (checks === undefined) return;
+	if (typeof checks !== 'object' || Array.isArray(checks) || checks === null) {
+		problems.push(`${CHECKS_FILE} must be an object with a list of steps for each topic type`);
+		return;
+	}
+	for (const [topicType, steps] of Object.entries(checks)) {
+		if (!Array.isArray(steps)) {
+			problems.push(`${CHECKS_FILE}: ${topicType} must be a list of steps`);
 			continue;
 		}
-		const op = { hash: 'example', author: 'example', timestamp: 0, type: folder.split('/').pop(), payload, deps: [] };
-		try {
-			const verdict = validate(op, { get: () => null, getLog: () => [] });
-			if (verdict !== true) notes.push(`${name} is refused by validate.js (it returned ${JSON.stringify(verdict)})`);
-		} catch (error) {
-			problems.push(`validate.js throws on ${name}: ${error.message}`);
+		const accepted = new Map();
+		const hashOf = new Map();
+		let head;
+		for (const [index, step] of steps.entries()) {
+			const author = step.author ?? 'someone';
+			const where = `${CHECKS_FILE}, ${topicType} step ${index + 1} (${step.type} by ${author})`;
+			const opRules = rules.get(`${topicType}/${step.type}`);
+			if (!opRules) {
+				problems.push(`${where}: topic type ${topicType} has no operation type ${step.type} with working rules`);
+				continue;
+			}
+			const unknown = (step.refs ?? []).filter(name => !hashOf.has(name));
+			if (unknown.length > 0) {
+				problems.push(`${where}: refs point at ${unknown.join(', ')}, which is no earlier accepted step`);
+				continue;
+			}
+			const hash = `step-${index + 1}`;
+			const refs = (step.refs ?? []).map(name => hashOf.get(name));
+			const op = {
+				hash,
+				author,
+				timestamp: (index + 1) * 1000,
+				type: step.type,
+				payload: step.payload,
+				deps: [...new Set(head ? [...refs, head] : refs)],
+			};
+			const refusal = refusalOf(opRules, op, accepted);
+			const expectRefused = step.refused === true;
+			if (refusal && !expectRefused) problems.push(`${where} should be accepted, but ${refusal}`);
+			if (!refusal && expectRefused) problems.push(`${where} should be refused, but the rules accept it`);
+			if (refusal) continue;
+			accepted.set(hash, op);
+			if (step.name !== undefined) hashOf.set(step.name, hash);
+			head = hash;
 		}
+	}
+}
+
+/** Why the rules refuse `op`, or nothing if they accept it. */
+function refusalOf({ validator, validate }, op, accepted) {
+	const checked = validator.validate(op.payload);
+	if (!checked.valid) return `the payload does not match the schema: ${reasons(checked)}`;
+	const ctx = {
+		get: hash => accepted.get(hash) ?? null,
+		getLog: (hash, n) => {
+			const newest = accepted.get(hash);
+			if (!newest) return [];
+			return [...accepted.values()]
+				.filter(other => other.author === newest.author && other.timestamp <= newest.timestamp)
+				.slice(-n);
+		},
+	};
+	try {
+		const verdict = validate(structuredClone(op), ctx);
+		return verdict === true ? undefined : `validate.js returned ${JSON.stringify(verdict)}`;
+	} catch (error) {
+		return `validate.js threw: ${error.message}`;
 	}
 }
 
@@ -212,7 +288,7 @@ async function show(bytesPromise, label) {
 	result.dataset.status = valid ? 'valid' : 'invalid';
 	document.getElementById('verdict').textContent = valid
 		? `${label} is a valid tool: the app will install it.`
-		: `${label} is not a valid tool yet: the app would refuse it.`;
+		: `${label} is not ready yet: fix what is listed below.`;
 	for (const [list, items] of [[problemList, outcome.problems], [noteList, outcome.notes]]) {
 		for (const item of items) {
 			const entry = document.createElement('li');
