@@ -16,14 +16,14 @@ export async function checkZip(bytes) {
 	const problems = [];
 	const notes = [];
 	if (bytes.length > MAX_ZIP_BYTES) {
-		problems.push(`the zip is ${(bytes.length / 2 ** 20).toFixed(1)} MB; the app takes up to 16 MB`);
+		problems.push(`the file is ${(bytes.length / 2 ** 20).toFixed(1)} MB; the app takes up to 16 MB`);
 		return { problems, notes };
 	}
 	let entries;
 	try {
 		entries = unzipSync(bytes);
 	} catch (error) {
-		problems.push(`this is not a zip the app can open: ${error.message}`);
+		problems.push(`this is not a .tool file the app can open (it must be a zip): ${error.message}`);
 		return { problems, notes };
 	}
 	const files = new Map(
@@ -38,14 +38,14 @@ export async function checkZip(bytes) {
 		const nested = [...files.keys()].find(path => path.endsWith('/manifest.json'));
 		problems.push(
 			nested
-				? `manifest.json must be at the zip's root, but it is at ${nested}: zip the folder's contents, not the folder`
+				? `manifest.json must be at the file's root, but it is at ${nested}: zip the folder's contents, not the folder`
 				: 'manifest.json is missing',
 		);
 		return { problems, notes };
 	}
 	for (const leftover of ['preview/', '.git/', 'node_modules/']) {
 		if ([...files.keys()].some(path => path.startsWith(leftover))) {
-			notes.push(`the zip contains ${leftover}, which the tool does not need`);
+			notes.push(`the file contains ${leftover}, which the tool does not need`);
 		}
 	}
 

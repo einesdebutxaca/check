@@ -10,16 +10,16 @@
 		<main>
 			<h1>Check an eina de butxaca</h1>
 			<p>
-				Pick the zip you are about to publish. It is checked the way the app
+				Pick the .tool file you are about to publish. It is checked the way the app
 				checks a tool before installing it, right here in the browser: nothing
 				is uploaded.
 			</p>
 			<label class="drop" id="drop">
-				<input type="file" id="zip" accept=".zip,application/zip" />
-				<span>Choose or drop a zip</span>
+				<input type="file" id="zip" accept=".tool,.zip,application/zip" />
+				<span>Choose or drop a .tool file</span>
 			</label>
 			<p class="hint">
-				Or open this page with <code>?url=</code> and the zip's address, if
+				Or open this page with <code>?url=</code> and the file's address, if
 				whoever serves it allows it (for a local server, turn CORS on).
 			</p>
 			<!-- data-status is "checking", "valid" or "invalid", for whoever reads
