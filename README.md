@@ -3,7 +3,9 @@
 A page that checks a `.tool` file (a tool's folder, zipped) the way the [Eines de Butxaca](https://einesdebutxaca.cat)
 app does before installing it: the manifest and icon, the files under `topics/`, that every
 `schema.json` is a JSON Schema and every `validate.js` and `notify.js` loads and exports its
-function. If a `schema.json` has `examples`, each must match the schema.
+function, and that every short-lived message type's `schema.json`
+(`topics/<type>/ephemeral/<name>/`) is a JSON Schema. If a `schema.json` has `examples`, each must match
+the schema.
 
 To test the rules themselves, a tool can carry a `checks.json` at its root (the app ignores it):
 for each topic type, operations written one after the other, each depending on all those accepted

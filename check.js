@@ -70,6 +70,15 @@ export async function checkZip(bytes) {
 			problems.push(`topics/${topicType}/topic.json needs "private": true or false`);
 		}
 		const isPrivate = config?.private === true;
+		for (const path of topic.ephemeral.values()) {
+			const schema = json(files, path, problems);
+			if (schema === undefined) continue;
+			try {
+				new Validator(schema, '2020-12', false).validate({});
+			} catch (error) {
+				problems.push(`${path}: ${error.message}`);
+			}
+		}
 		for (const [opType, op] of topic.opTypes) {
 			const folder = `topics/${topicType}/ops/${opType}`;
 			if (GROUP_OP_TYPES.includes(opType)) {
@@ -97,10 +106,21 @@ function topicTypes(files, problems) {
 		if (!path.startsWith('topics/')) continue;
 		const [topicType, ...inside] = path.slice('topics/'.length).split('/');
 		if (!usableName(topicType, problems)) continue;
-		if (!found.has(topicType)) found.set(topicType, { config: undefined, opTypes: new Map() });
+		if (!found.has(topicType)) {
+			found.set(topicType, { config: undefined, opTypes: new Map(), ephemeral: new Map() });
+		}
 		const topic = found.get(topicType);
 		if (inside.length === 1 && inside[0] === 'topic.json') {
 			topic.config = path;
+			continue;
+		}
+		if (inside[0] === 'ephemeral') {
+			const [, messageType, file, ...rest] = inside;
+			if (!messageType || file !== 'schema.json' || rest.length > 0) {
+				problems.push(`${path} is not a file a tool can contain under topics/`);
+				continue;
+			}
+			if (usableName(messageType, problems)) topic.ephemeral.set(messageType, path);
 			continue;
 		}
 		const [ops, opType, file, ...rest] = inside;
