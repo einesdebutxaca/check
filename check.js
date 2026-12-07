@@ -3,16 +3,20 @@
 // installs there. Keep the two in step.
 import { unzipSync } from './vendor/fflate/fflate.js';
 import { Validator } from './vendor/json-schema/index.js';
+import { findRefs } from './generate.js';
 
 const MAX_ZIP_BYTES = 16 * 1024 * 1024;
 const GROUP_OP_TYPES = ['create-group', 'add-member', 'remove-member', 'promote', 'demote'];
 const USABLE_NAME = /^[a-z0-9-]+$/;
 const CHECKS_FILE = 'checks.json';
+// How long validate.js may go without finishing one made-up operation.
+const FUZZ_STALL_MS = 3000;
+const FUZZ_START_MS = 15000;
 
 /** Checks a tool's zip: `problems` are what the app would refuse, or a
  * checks.json step that went another way; `notes` are worth fixing but stop
  * nothing. */
-export async function checkZip(bytes) {
+export async function checkZip(bytes, { seed = 1 } = {}) {
 	const problems = [];
 	const notes = [];
 	if (bytes.length > MAX_ZIP_BYTES) {
@@ -62,7 +66,8 @@ export async function checkZip(bytes) {
 	}
 
 	const rules = new Map();
-	for (const [topicType, topic] of topicTypes(files, problems)) {
+	const found = topicTypes(files, problems);
+	for (const [topicType, topic] of found) {
 		const config = topic.config ? json(files, topic.config, problems) : undefined;
 		if (!topic.config) {
 			problems.push(`topics/${topicType}/topic.json is missing`);
@@ -96,8 +101,87 @@ export async function checkZip(bytes) {
 			if (op.notify) await loadFunction(files, op.notify, 'notify', problems);
 		}
 	}
+	const brokenRefs = checkRefs(found, rules, problems);
 	if (files.has(CHECKS_FILE)) playChecks(files, rules, problems);
-	return { problems, notes };
+	const fuzzable = new Map([...rules].filter(([key]) => !brokenRefs.has(key)));
+	const fuzzed = await fuzz(fuzzable, seed, problems, notes);
+	return { problems, notes, fuzzed };
+}
+
+/** Each `"refersTo"` in a schema must name operation types of the same topic
+ * type, as those are the only ones ctx.get can return. Returns the operation
+ * types whose schema gets this wrong. */
+function checkRefs(found, rules, problems) {
+	const broken = new Set();
+	for (const [key, { schema }] of rules) {
+		const [topicType, opType] = key.split('/');
+		const opTypes = found.get(topicType).opTypes;
+		for (const { path, targets } of findRefs(schema)) {
+			const where = `topics/${topicType}/ops/${opType}/schema.json at ${path}`;
+			if (!targets || targets.length === 0) {
+				problems.push(`${where}: "refersTo" must be the name of an operation type, or a list of them`);
+				broken.add(key);
+				continue;
+			}
+			for (const target of targets) {
+				if (!opTypes.has(target)) {
+					problems.push(`${where} refers to ${target}, but topic type ${topicType} has no operation type called that`);
+					broken.add(key);
+				}
+			}
+		}
+	}
+	return broken;
+}
+
+/** Tries every validate.js on operations made up from its schema (see
+ * fuzz-worker.js), and reports what no rule should do. */
+function fuzz(rules, seed, problems, notes) {
+	const topics = new Map();
+	for (const [key, { schema, source }] of rules) {
+		const [topicType, opType] = key.split('/');
+		if (!topics.has(topicType)) topics.set(topicType, { topicType, opTypes: [] });
+		topics.get(topicType).opTypes.push({ opType, schema, validateSource: source });
+	}
+	if (topics.size === 0 || typeof Worker === 'undefined') return Promise.resolve(undefined);
+	return new Promise(resolve => {
+		const worker = new Worker(new URL('./fuzz-worker.js', import.meta.url), { type: 'module' });
+		let running;
+		let timer;
+		const stop = () => {
+			clearTimeout(timer);
+			worker.terminate();
+		};
+		const watch = ms => {
+			clearTimeout(timer);
+			timer = setTimeout(() => {
+				stop();
+				problems.push(
+					running
+						? `${running.where}: validate.js did not finish within ${FUZZ_STALL_MS / 1000} s on ${running.example}; the app stops it and refuses the operation. Look for a loop that never ends`
+						: 'the made-up operations could not be tried: the page took too long to start them',
+				);
+				resolve(undefined);
+			}, ms);
+		};
+		worker.onmessage = ({ data }) => {
+			if (data.kind === 'running') {
+				running = data;
+				watch(FUZZ_STALL_MS);
+				return;
+			}
+			stop();
+			for (const { level, message } of data.findings) (level === 'problem' ? problems : notes).push(message);
+			resolve(data.stats);
+		};
+		worker.onerror = event => {
+			stop();
+			notes.push(`the made-up operations could not be tried: ${event.message ?? 'the worker failed'}`);
+			resolve(undefined);
+		};
+		watch(FUZZ_START_MS);
+		worker.postMessage({ topics: [...topics.values()], seed });
+	});
 }
 
 function topicTypes(files, problems) {
@@ -162,7 +246,7 @@ async function checkRules(files, folder, problems) {
 		}
 	}
 	const validate = await loadFunction(files, `${folder}/validate.js`, 'validate', problems);
-	return validate && { validator, validate };
+	return validate && { validator, validate, schema, source: text(files, `${folder}/validate.js`, []) };
 }
 
 function reasons(checked) {
@@ -300,7 +384,7 @@ async function show(bytesPromise, label) {
 	noteList.replaceChildren();
 	let outcome;
 	try {
-		outcome = await checkZip(new Uint8Array(await bytesPromise));
+		outcome = await checkZip(new Uint8Array(await bytesPromise), { seed });
 	} catch (error) {
 		outcome = { problems: [`could not read ${label}: ${error.message}`], notes: [] };
 	}
@@ -309,6 +393,7 @@ async function show(bytesPromise, label) {
 	document.getElementById('verdict').textContent = valid
 		? `${label} is a valid tool: the app will install it.`
 		: `${label} is not ready yet: fix what is listed below.`;
+	document.getElementById('tried').textContent = triedSummary(outcome.fuzzed);
 	for (const [list, items] of [[problemList, outcome.problems], [noteList, outcome.notes]]) {
 		for (const item of items) {
 			const entry = document.createElement('li');
@@ -317,6 +402,19 @@ async function show(bytesPromise, label) {
 		}
 	}
 	console.log(JSON.stringify({ valid, ...outcome }));
+}
+
+function triedSummary(fuzzed) {
+	if (!fuzzed) return '';
+	const parts = [];
+	let total = 0;
+	for (const [topicType, opTypes] of Object.entries(fuzzed)) {
+		for (const [opType, { tried, accepted }] of Object.entries(opTypes)) {
+			total += tried;
+			parts.push(`${topicType}/${opType} ${accepted} of ${tried}`);
+		}
+	}
+	return `Also tried ${total} made-up operations on the rules; accepted: ${parts.join(', ')}.`;
 }
 
 const picker = document.getElementById('zip');
@@ -337,7 +435,9 @@ drop.addEventListener('drop', event => {
 	if (file) show(file.arrayBuffer(), file.name);
 });
 
-const url = new URLSearchParams(location.search).get('url');
+const params = new URLSearchParams(location.search);
+const seed = Number.parseInt(params.get('seed') ?? '1', 10) || 1;
+const url = params.get('url');
 if (url) {
 	show(
 		fetch(url).then(response => {
