@@ -8,13 +8,14 @@ import { findRefs } from './generate.js';
 const MAX_ZIP_BYTES = 16 * 1024 * 1024;
 const GROUP_OP_TYPES = ['create-group', 'add-member', 'remove-member', 'promote', 'demote'];
 const USABLE_NAME = /^[a-z0-9-]+$/;
+const CHECKS_FILE = 'checks.json';
 // How long validate.js may go without finishing one made-up operation.
 const FUZZ_STALL_MS = 3000;
 const FUZZ_START_MS = 15000;
 
-/** Checks a tool's zip: `problems` are what the app would refuse, or what a
- * rule did with made-up operations that no rule should do; `notes` are worth
- * fixing but stop nothing. */
+/** Checks a tool's zip: `problems` are what the app would refuse, or a
+ * checks.json step that went another way; `notes` are worth fixing but stop
+ * nothing. */
 export async function checkZip(bytes, { seed = 1 } = {}) {
 	const problems = [];
 	const notes = [];
@@ -45,9 +46,6 @@ export async function checkZip(bytes, { seed = 1 } = {}) {
 				: 'manifest.json is missing',
 		);
 		return { problems, notes };
-	}
-	if (files.has('checks.json')) {
-		notes.push('checks.json is no longer used: the checker makes up operations to try the rules itself, so leave it out');
 	}
 	for (const leftover of ['preview/', '.git/', 'node_modules/']) {
 		if ([...files.keys()].some(path => path.startsWith(leftover))) {
@@ -104,6 +102,7 @@ export async function checkZip(bytes, { seed = 1 } = {}) {
 		}
 	}
 	const brokenRefs = checkRefs(found, rules, problems);
+	if (files.has(CHECKS_FILE)) playChecks(files, rules, problems);
 	const fuzzable = new Map([...rules].filter(([key]) => !brokenRefs.has(key)));
 	const fuzzed = await fuzz(fuzzable, seed, problems, notes);
 	return { problems, notes, fuzzed };
@@ -247,11 +246,86 @@ async function checkRules(files, folder, problems) {
 		}
 	}
 	const validate = await loadFunction(files, `${folder}/validate.js`, 'validate', problems);
-	return validate && { schema, source: text(files, `${folder}/validate.js`, []) };
+	return validate && { validator, validate, schema, source: text(files, `${folder}/validate.js`, []) };
 }
 
 function reasons(checked) {
 	return checked.errors.map(error => error.error).join('; ');
+}
+
+/** Plays checks.json: for each topic type, operations written one after the
+ * other, each depending on everything accepted before it, as the app would
+ * see them. Each must be accepted, or refused if it says so. */
+function playChecks(files, rules, problems) {
+	const checks = json(files, CHECKS_FILE, problems);
+	if (checks === undefined) return;
+	if (typeof checks !== 'object' || Array.isArray(checks) || checks === null) {
+		problems.push(`${CHECKS_FILE} must be an object with a list of steps for each topic type`);
+		return;
+	}
+	for (const [topicType, steps] of Object.entries(checks)) {
+		if (!Array.isArray(steps)) {
+			problems.push(`${CHECKS_FILE}: ${topicType} must be a list of steps`);
+			continue;
+		}
+		const accepted = new Map();
+		const named = new Set();
+		for (const [index, step] of steps.entries()) {
+			const author = step.author ?? 'someone';
+			const where = `${CHECKS_FILE}, ${topicType} step ${index + 1} (${step.type} by ${author})`;
+			const opRules = rules.get(`${topicType}/${step.type}`);
+			if (!opRules) {
+				problems.push(`${where}: topic type ${topicType} has no operation type ${step.type} with working rules`);
+				continue;
+			}
+			if (step.refs !== undefined) {
+				problems.push(`${where}: steps no longer take refs: put the name of the step it is about in the payload`);
+				continue;
+			}
+			if (step.name !== undefined && named.has(step.name)) {
+				problems.push(`${where}: another step is already called ${step.name}`);
+				continue;
+			}
+			if (step.name !== undefined) named.add(step.name);
+			// A step's name is its hash, so later payloads refer to it by name.
+			const hash = step.name ?? `step-${index + 1}`;
+			const op = {
+				hash,
+				author,
+				timestamp: (index + 1) * 1000,
+				type: step.type,
+				payload: step.payload,
+			};
+			const refusal = refusalOf(opRules, op, accepted);
+			const expectRefused = step.refused === true;
+			if (refusal && !expectRefused) problems.push(`${where} should be accepted, but ${refusal}`);
+			if (!refusal && expectRefused) problems.push(`${where} should be refused, but the rules accept it`);
+			if (refusal) continue;
+			accepted.set(hash, op);
+		}
+	}
+}
+
+/** Why the rules refuse `op`, or nothing if they accept it. */
+function refusalOf({ validator, validate }, op, accepted) {
+	const checked = validator.validate(op.payload);
+	if (!checked.valid) return `the payload does not match the schema: ${reasons(checked)}`;
+	const ctx = {
+		get: hash => accepted.get(hash) ?? null,
+		getLog: (hash, n) => {
+			const newest = accepted.get(hash);
+			if (!newest) return [];
+			return [...accepted.values()]
+				.filter(other => other.author === newest.author && other.timestamp <= newest.timestamp)
+				.slice(-n);
+		},
+	};
+	try {
+		const verdict = validate(structuredClone(op), ctx);
+		return verdict === true ? undefined : `validate.js returned ${JSON.stringify(verdict)}`;
+	} catch (error) {
+		return `validate.js threw: ${error.message}`;
+	}
 }
 
 /** Loads the file as the app does, as a module exporting `name`. */

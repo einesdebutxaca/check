@@ -7,8 +7,25 @@ function, and that every short-lived message type's `schema.json`
 (`topics/<type>/ephemeral/<name>/`) is a JSON Schema. If a `schema.json` has `examples`, each must match
 the schema.
 
-It then tries every `validate.js` on a few hundred operations it makes up from the schemas
-(see below). A `checks.json` from earlier versions is no longer read.
+To test the rules themselves, a tool can carry a `checks.json` at its root (the app ignores it):
+for each topic type, operations written one after the other, each depending on all those accepted
+before it. Each must be accepted, or refused if the step says `"refused": true`. A step may name
+itself (`name`), which is also its hash, so later ones can refer to it by that name in their payload;
+and it may say who wrote it (`author`).
+
+```json
+{
+  "polls": [
+    { "name": "poll", "author": "marta", "type": "create-poll", "payload": { "question": "Sopar?", "options": ["Dijous", "Divendres"] } },
+    { "author": "joan", "type": "vote", "payload": { "poll": "poll", "option": 1 } },
+    { "author": "joan", "type": "close-poll", "payload": { "poll": "poll" }, "refused": true },
+    { "author": "marta", "type": "close-poll", "payload": { "poll": "poll" } }
+  ]
+}
+```
+
+Without `checks.json`, `validate.js` is still tried on made-up operations (see below), but
+nothing checks that it refuses what the tool means it to.
 
 Everything runs in the browser; nothing is uploaded. Open it, pick the file, or pass
 `?url=<its address>`. The result is in `#result`, whose `data-status` ends as `valid` or `invalid`,
@@ -19,7 +36,7 @@ step.
 
 ## Made-up operations
 
-The page makes up a few hundred operations from each operation type's
+Besides `checks.json`, the page makes up a few hundred operations from each operation type's
 schema, one after the other, and runs `validate.js` on each, as the app would. It does so in a
 worker that, like QuickJS in the app, has no `Date`, `Intl`, network or timers. It reports what
 no rule should do:
