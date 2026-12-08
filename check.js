@@ -1,16 +1,16 @@
-// The same checks the app makes before installing a tool (crates/tool and
-// src-tauri/src/tools.rs in einesdebutxaca), so a tool that passes here
-// installs there. Keep the two in step.
+// The same checks the app makes before installing a tool (crates/tool in
+// einesdebutxaca), so a tool that passes here installs there. Keep the two
+// in step.
 import { unzipSync } from './vendor/fflate/fflate.js';
 import { Validator } from './vendor/json-schema/index.js';
 
 const MAX_ZIP_BYTES = 16 * 1024 * 1024;
 const GROUP_OP_TYPES = ['create-group', 'add-member', 'remove-member', 'promote', 'demote'];
 const USABLE_NAME = /^[a-z0-9-]+$/;
-const CHECKS_FILE = 'checks.json';
+const SCENARIOS_FILE = 'scenarios.json';
 
 /** Checks a tool's zip: `problems` are what the app would refuse, or a
- * checks.json step that went another way; `notes` are worth fixing but stop
+ * scenarios.json step that went another way; `notes` are worth fixing but stop
  * nothing. */
 export async function checkZip(bytes) {
 	const problems = [];
@@ -96,7 +96,7 @@ export async function checkZip(bytes) {
 			if (op.notify) await loadFunction(files, op.notify, 'notify', problems);
 		}
 	}
-	if (files.has(CHECKS_FILE)) playChecks(files, rules, problems);
+	if (files.has(SCENARIOS_FILE)) playScenarios(files, rules, problems);
 	return { problems, notes };
 }
 
@@ -155,12 +155,6 @@ async function checkRules(files, folder, problems) {
 		problems.push(`${folder}/schema.json: ${error.message}`);
 		return undefined;
 	}
-	for (const [index, payload] of (Array.isArray(schema.examples) ? schema.examples : []).entries()) {
-		const checked = validator.validate(payload);
-		if (!checked.valid) {
-			problems.push(`${folder}/schema.json's example ${index + 1} does not match the schema: ${reasons(checked)}`);
-		}
-	}
 	const validate = await loadFunction(files, `${folder}/validate.js`, 'validate', problems);
 	return validate && { validator, validate };
 }
@@ -169,26 +163,26 @@ function reasons(checked) {
 	return checked.errors.map(error => error.error).join('; ');
 }
 
-/** Plays checks.json: for each topic type, operations written one after the
+/** Plays scenarios.json: for each topic type, operations written one after the
  * other, each depending on everything accepted before it, as the app would
  * see them. Each must be accepted, or refused if it says so. */
-function playChecks(files, rules, problems) {
-	const checks = json(files, CHECKS_FILE, problems);
+function playScenarios(files, rules, problems) {
+	const checks = json(files, SCENARIOS_FILE, problems);
 	if (checks === undefined) return;
 	if (typeof checks !== 'object' || Array.isArray(checks) || checks === null) {
-		problems.push(`${CHECKS_FILE} must be an object with a list of steps for each topic type`);
+		problems.push(`${SCENARIOS_FILE} must be an object with a list of steps for each topic type`);
 		return;
 	}
 	for (const [topicType, steps] of Object.entries(checks)) {
 		if (!Array.isArray(steps)) {
-			problems.push(`${CHECKS_FILE}: ${topicType} must be a list of steps`);
+			problems.push(`${SCENARIOS_FILE}: ${topicType} must be a list of steps`);
 			continue;
 		}
 		const accepted = new Map();
 		const named = new Set();
 		for (const [index, step] of steps.entries()) {
 			const author = step.author ?? 'someone';
-			const where = `${CHECKS_FILE}, ${topicType} step ${index + 1} (${step.type} by ${author})`;
+			const where = `${SCENARIOS_FILE}, ${topicType} step ${index + 1} (${step.type} by ${author})`;
 			const opRules = rules.get(`${topicType}/${step.type}`);
 			if (!opRules) {
 				problems.push(`${where}: topic type ${topicType} has no operation type ${step.type} with working rules`);

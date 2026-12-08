@@ -4,11 +4,10 @@ A page that checks a `.tool` file (a tool's folder, zipped) the way the [Eines d
 app does before installing it: the manifest and icon, the files under `topics/`, that every
 `schema.json` is a JSON Schema and every `validate.js` and `notify.js` loads and exports its
 function, and that every short-lived message type's `schema.json`
-(`topics/<type>/ephemeral/<name>/`) is a JSON Schema. If a `schema.json` has `examples`, each must match
-the schema.
+(`topics/<type>/ephemeral/<name>/`) is a JSON Schema.
 
-To test the rules themselves, a tool can carry a `checks.json` at its root (the app ignores it):
-for each topic type, operations written one after the other, each depending on all those accepted
+To test the rules themselves, a tool can carry a `scenarios.json` at its root, which the app
+plays too before installing: for each topic type, operations written one after the other, each depending on all those accepted
 before it. Each must be accepted, or refused if the step says `"refused": true`. A step may name
 itself (`name`), which is also its hash, so later ones can refer to it by that name in their payload;
 and it may say who wrote it (`author`).
@@ -24,11 +23,12 @@ and it may say who wrote it (`author`).
 }
 ```
 
-Without `checks.json`, only the schemas are checked, not what `validate.js` decides.
+Without `scenarios.json`, only the schemas are checked, not what `validate.js` decides. The tools
+server (`crates/tools-server` in einesdebutxaca, at https://tools.einesdebutxaca.cat) checks more: it
+also tries every `validate.js` on operations it makes up from the schemas.
 
 Everything runs in the browser; nothing is uploaded. Open it, pick the file, or pass
 `?url=<its address>`. The result is in `#result`, whose `data-status` ends as `valid` or `invalid`,
 and in the console as JSON.
 
-The checks mirror `crates/tool` and `src-tauri/src/tools.rs` in einesdebutxaca; keep them in
-step.
+The checks mirror `crates/tool` in einesdebutxaca; keep them in step.
